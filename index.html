@@ -92,7 +92,39 @@
                         <span class="font-bold tracking-tight text-slate-900">Meta do Dia</span>
                     </a>
                     <div class="hidden text-sm font-medium text-slate-400 lg:block">{{ formattedDate }}</div>
-                    <div class="flex items-center gap-3">                       
+                    <div class="flex flex-wrap items-center gap-2 sm:gap-3">
+                        <button v-if="isNotificationSupported && notificationPermission !== 'granted'"
+                            @click="requestNotificationPermission" type="button"
+                            class="inline-flex items-center gap-2 rounded-lg border px-3 py-2 text-xs font-semibold transition sm:text-sm"
+                            :class="notificationPermission === 'denied'
+                                ? 'border-rose-200 bg-rose-50 text-rose-600 hover:bg-rose-100'
+                                : 'border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100'"
+                            :title="notificationPermission === 'denied' ? 'Permissão bloqueada nas configurações do navegador' : 'Ativar notificações web para lembretes'">
+                            <span aria-hidden="true">🔔</span>
+                            <span>{{ notificationPermission === 'denied' ? 'Notificações bloqueadas' : 'Ativar notificações' }}</span>
+                        </button>
+                        <div v-else-if="isNotificationSupported && notificationPermission === 'granted'"
+                            class="flex items-center gap-1.5">
+                            <button @click="toggleGlobalNotifications" type="button"
+                                class="inline-flex items-center gap-2 rounded-lg border px-3 py-2 text-xs font-semibold transition sm:text-sm"
+                                :class="notificationsEnabled
+                                    ? 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                                    : 'border-slate-200 bg-white text-slate-500 hover:bg-slate-50'"
+                                :aria-pressed="notificationsEnabled"
+                                :title="notificationsEnabled ? 'Clique para pausar notificações web' : 'Clique para retomar notificações web'">
+                                <span aria-hidden="true">{{ notificationsEnabled ? '🔔' : '🔕' }}</span>
+                                <span class="hidden sm:inline">{{ notificationsEnabled ? 'Notificações ativas' : 'Notificações pausadas' }}</span>
+                            </button>
+                            <button v-if="notificationsEnabled" @click="sendTestNotification" type="button"
+                                class="rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs font-semibold text-slate-600 transition hover:border-indigo-200 hover:text-indigo-600"
+                                title="Enviar uma notificação web de teste">
+                                Testar
+                            </button>
+                        </div>
+                        <span v-else
+                            class="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-medium text-slate-500">
+                            Sem suporte a notificações
+                        </span>
                         <button @click="logoutUser" type="button"
                             class="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-semibold text-slate-600 transition hover:border-rose-200 hover:text-rose-600">Sair</button>
                         <div
@@ -142,6 +174,34 @@
                             <p class="mt-3 text-xs font-medium text-slate-400">No seu ritmo, sem pressa.</p>
                         </article>
                     </section> -->
+
+                    <div v-if="notificationFeedback" role="status" aria-live="polite"
+                        class="mb-5 flex items-center justify-between gap-3 rounded-xl border px-4 py-3 text-xs font-medium sm:text-sm"
+                        :class="notificationFeedbackError ? 'border-rose-200 bg-rose-50 text-rose-700' : 'border-indigo-200 bg-indigo-50 text-indigo-700'">
+                        <span>{{ notificationFeedback }}</span>
+                        <button @click="notificationFeedback = ''" type="button"
+                            class="shrink-0 rounded-md px-2 py-0.5 text-xs font-semibold opacity-75 hover:opacity-100"
+                            aria-label="Fechar aviso">×</button>
+                    </div>
+
+                    <div v-if="activeAlerts.length" class="mb-6 space-y-2" aria-live="assertive" aria-label="Lembretes disparados">
+                        <div v-for="alert in activeAlerts" :key="alert.alertId"
+                            class="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-200 bg-amber-50/90 px-4 py-3 shadow-sm">
+                            <div class="flex min-w-0 items-center gap-3">
+                                <span class="grid size-9 shrink-0 place-items-center rounded-xl bg-amber-100 text-base">🔔</span>
+                                <div class="min-w-0">
+                                    <p class="truncate text-sm font-bold text-slate-900">Lembrete: {{ alert.title }}</p>
+                                    <p class="text-xs text-amber-800">{{ alert.subtitle }}</p>
+                                </div>
+                            </div>
+                            <div class="flex shrink-0 items-center gap-2">
+                                <button @click="completeTaskFromAlert(alert)" type="button"
+                                    class="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-emerald-700">Concluir</button>
+                                <button @click="dismissAlert(alert.alertId)" type="button"
+                                    class="rounded-lg border border-amber-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-600 transition hover:bg-slate-50">Dispensar</button>
+                            </div>
+                        </div>
+                    </div>
 
                     <section
                         class="overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-sm shadow-slate-200/30">
@@ -218,18 +278,75 @@
                         </div>
 
                         <form @submit.prevent="addTask"
-                            class="flex items-center gap-3 border-b border-slate-100 px-4 py-3 sm:px-6">
-                            <span
-                                class="grid size-7 shrink-0 place-items-center rounded-lg border-2 border-dashed border-slate-300 text-slate-400">+</span>
-                            <input ref="taskInput" v-model="newTaskTitle" type="text" maxlength="100"
-                                :placeholder="editingTaskId === null ? 'Adicione uma tarefa...' : 'Edite a tarefa...'"
-                                :aria-label="editingTaskId === null ? 'Nova tarefa' : 'Editar tarefa'"
-                                class="min-w-0 flex-1 bg-transparent py-2 text-sm text-slate-800 outline-none placeholder:text-slate-400">
-                            <button type="submit"
-                                class="rounded-lg bg-indigo-600 px-3 py-2 text-xs font-semibold text-white transition hover:bg-indigo-700 sm:px-4 sm:text-sm">{{
-                                editingTaskId === null ? 'Adicionar' : 'Salvar' }}</button>
-                            <button v-if="editingTaskId !== null" @click="cancelEdit" type="button"
-                                class="rounded-lg border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-600 transition hover:bg-slate-50 sm:text-sm">Cancelar</button>
+                            class="border-b border-slate-100 px-4 py-3 sm:px-6">
+                            <div class="flex items-center gap-3">
+                                <span
+                                    class="grid size-7 shrink-0 place-items-center rounded-lg border-2 border-dashed border-slate-300 text-slate-400">{{ editingTaskId === null ? '+' : '✎' }}</span>
+                                <input ref="taskInput" v-model="newTaskTitle" type="text" maxlength="100"
+                                    :placeholder="editingTaskId === null ? 'Adicione uma tarefa...' : 'Edite a tarefa...'"
+                                    :aria-label="editingTaskId === null ? 'Nova tarefa' : 'Editar tarefa'"
+                                    class="min-w-0 flex-1 bg-transparent py-2 text-sm text-slate-800 outline-none placeholder:text-slate-400">
+                                <button type="submit"
+                                    class="rounded-lg bg-indigo-600 px-3 py-2 text-xs font-semibold text-white transition hover:bg-indigo-700 sm:px-4 sm:text-sm">{{
+                                    editingTaskId === null ? 'Adicionar' : 'Salvar' }}</button>
+                                <button v-if="editingTaskId !== null" @click="cancelEdit" type="button"
+                                    class="rounded-lg border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-600 transition hover:bg-slate-50 sm:text-sm">Cancelar</button>
+                            </div>
+
+                            <div class="mt-2.5 flex flex-col gap-3 rounded-xl border border-slate-100 bg-slate-50/80 p-3">
+                                <div class="flex flex-wrap items-center gap-2.5">
+                                    <label class="flex items-center gap-2 text-xs font-semibold text-slate-600">
+                                        <span>Data</span>
+                                        <input v-model="newTaskDate" type="date" aria-label="Data do lembrete"
+                                            class="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 outline-none focus:border-indigo-400">
+                                    </label>
+
+                                    <label class="flex items-center gap-2 text-xs font-semibold text-slate-600">
+                                        <span>Horário</span>
+                                        <input v-model="newTaskTime" type="time" aria-label="Horário do lembrete"
+                                            class="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 outline-none focus:border-indigo-400">
+                                    </label>
+
+                                    <button @click="toggleTaskReminderForm" type="button"
+                                        :aria-pressed="newTaskReminderEnabled"
+                                        class="inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition"
+                                        :class="newTaskReminderEnabled
+                                            ? 'border-indigo-200 bg-indigo-50 text-indigo-700'
+                                            : 'border-slate-200 bg-white text-slate-500 hover:bg-slate-100'">
+                                        <span aria-hidden="true">{{ newTaskReminderEnabled ? '🔔' : '🔕' }}</span>
+                                        <span>{{ newTaskReminderEnabled ? 'Notificar lembrete' : 'Sem notificação' }}</span>
+                                    </button>
+
+                                    <button v-if="hasFormReminderConfig" @click="clearTaskReminderForm" type="button"
+                                        class="ml-auto rounded-lg px-2 py-1 text-xs font-medium text-slate-400 transition hover:bg-slate-200/70 hover:text-slate-700">
+                                        Limpar lembrete
+                                    </button>
+                                </div>
+
+                                <div class="flex flex-wrap items-center gap-2">
+                                    <span class="text-xs font-semibold text-slate-500">Repetir nos dias:</span>
+                                    <div class="flex flex-wrap items-center gap-1" role="group" aria-label="Dias da semana para repetição">
+                                        <button v-for="day in weekdays" :key="day.value" type="button"
+                                            @click="toggleRepeatDay(day.value)"
+                                            :aria-pressed="newTaskRepeatDays.includes(day.value)"
+                                            :title="day.label"
+                                            class="rounded-lg border px-2.5 py-1 text-xs font-semibold transition"
+                                            :class="newTaskRepeatDays.includes(day.value)
+                                                ? 'border-indigo-600 bg-indigo-600 text-white shadow-xs'
+                                                : 'border-slate-200 bg-white text-slate-500 hover:border-indigo-200 hover:text-indigo-600'">
+                                            {{ day.short }}
+                                        </button>
+                                    </div>
+                                    <button v-if="newTaskRepeatDays.length" @click="newTaskRepeatDays = []" type="button"
+                                        class="text-[11px] font-medium text-slate-400 hover:text-slate-600">
+                                        Sem repetição
+                                    </button>
+                                </div>
+
+                                <p v-if="reminderFormHint" class="text-[11px] font-medium text-amber-700">
+                                    {{ reminderFormHint }}
+                                </p>
+                            </div>
                         </form>
 
                         <div v-if="filteredTasks.length" class="divide-y divide-slate-100">
@@ -246,7 +363,16 @@
                                         task.title }}</p>
                                     <div
                                         class="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-400">
-                                        <span class="flex items-center gap-1"><span>◷</span>{{ task.due }}</span>
+                                        <span class="flex items-center gap-1"><span>◷</span>{{ formatTaskDue(task) }}</span>
+                                        <span v-if="task.repeatDays && task.repeatDays.length"
+                                            class="inline-flex items-center gap-1 rounded-md bg-indigo-50 px-2 py-0.5 text-[11px] font-semibold text-indigo-600">
+                                            <span aria-hidden="true">↻</span>{{ formatRepeatDays(task.repeatDays) }}
+                                        </span>
+                                        <span v-if="hasActiveReminder(task)"
+                                            class="inline-flex items-center gap-1 rounded-md bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-700"
+                                            title="Notificação web ativada">
+                                            <span aria-hidden="true">🔔</span>Lembrete
+                                        </span>
                                         <span class="flex items-center gap-1.5">
                                             <span class="size-1.5 rounded-full"
                                                 :class="categoryColor(task.category)"></span>
@@ -321,9 +447,129 @@
     </div>
 
     <script>
-        const { createApp, ref, computed, watch } = Vue;
+        const { createApp, ref, computed, watch, onMounted, onUnmounted } = Vue;
         const STORAGE_URL = "https://onlinestorage.you.tec.br/api/";
         const STORAGE_BUCKET = "metadodia-web";
+        const NOTIFICATIONS_STORAGE_KEY = "metadodia-notifications-enabled";
+        const WEEKDAYS = [
+            { value: 0, short: "Dom", label: "Domingo" },
+            { value: 1, short: "Seg", label: "Segunda-feira" },
+            { value: 2, short: "Ter", label: "Terça-feira" },
+            { value: 3, short: "Qua", label: "Quarta-feira" },
+            { value: 4, short: "Qui", label: "Quinta-feira" },
+            { value: 5, short: "Sex", label: "Sexta-feira" },
+            { value: 6, short: "Sáb", label: "Sábado" }
+        ];
+
+        function formatLocalDate(date = new Date()) {
+            const year = date.getFullYear();
+            const month = String(date.getMonth() + 1).padStart(2, "0");
+            const day = String(date.getDate()).padStart(2, "0");
+            return `${year}-${month}-${day}`;
+        }
+
+        function formatTimeHHMM(date = new Date()) {
+            const hours = String(date.getHours()).padStart(2, "0");
+            const minutes = String(date.getMinutes()).padStart(2, "0");
+            return `${hours}:${minutes}`;
+        }
+
+        function addDaysToLocalDate(dateStr, days) {
+            const [year, month, day] = dateStr.split("-").map(Number);
+            const date = new Date(year, month - 1, day);
+            date.setDate(date.getDate() + days);
+            return formatLocalDate(date);
+        }
+
+        function formatDateBR(dateStr) {
+            if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return dateStr;
+            const [year, month, day] = dateStr.split("-");
+            return `${day}/${month}/${year}`;
+        }
+
+        function normalizeRepeatDays(days) {
+            if (!Array.isArray(days)) return [];
+            return [...new Set(days.map(Number).filter((day) => Number.isInteger(day) && day >= 0 && day <= 6))]
+                .sort((a, b) => a - b);
+        }
+
+        function formatRepeatDays(days) {
+            const normalized = normalizeRepeatDays(days);
+            if (!normalized.length) return "";
+            if (normalized.length === 7) return "Todos os dias";
+            if (normalized.join(",") === "1,2,3,4,5") return "Dias úteis";
+            if (normalized.join(",") === "0,6") return "Fins de semana";
+            return normalized
+                .map((value) => WEEKDAYS.find((day) => day.value === value)?.short)
+                .filter(Boolean)
+                .join(", ");
+        }
+
+        function computeTaskPeriod(task, referenceDate = new Date()) {
+            const todayStr = formatLocalDate(referenceDate);
+            const todayWeekday = referenceDate.getDay();
+            const repeatDays = normalizeRepeatDays(task.repeatDays);
+            if (repeatDays.length) {
+                if (task.reminderDate && task.reminderDate > todayStr) return "upcoming";
+                return repeatDays.includes(todayWeekday) ? "today" : "upcoming";
+            }
+            if (task.reminderDate) {
+                return task.reminderDate <= todayStr ? "today" : "upcoming";
+            }
+            return task.period === "upcoming" ? "upcoming" : "today";
+        }
+
+        function formatTaskDue(task) {
+            const todayStr = formatLocalDate(new Date());
+            const tomorrowStr = addDaysToLocalDate(todayStr, 1);
+            const repeatDays = normalizeRepeatDays(task.repeatDays);
+            let dateLabel = "";
+            if (task.reminderDate) {
+                if (task.reminderDate === todayStr) dateLabel = "Hoje";
+                else if (task.reminderDate === tomorrowStr) dateLabel = "Amanhã";
+                else dateLabel = formatDateBR(task.reminderDate);
+            }
+
+            if (dateLabel && task.reminderTime) {
+                return repeatDays.length
+                    ? `A partir de ${dateLabel} · ${task.reminderTime}`
+                    : `${dateLabel} · ${task.reminderTime}`;
+            }
+            if (dateLabel) {
+                return repeatDays.length ? `A partir de ${dateLabel}` : dateLabel;
+            }
+            if (task.reminderTime) {
+                return repeatDays.length ? task.reminderTime : `Hoje · ${task.reminderTime}`;
+            }
+            if (repeatDays.length) {
+                return "Recorrente";
+            }
+            return task.due || "Sem horário";
+        }
+
+        function normalizeTask(rawTask) {
+            const repeatDays = normalizeRepeatDays(rawTask.repeatDays);
+            const reminderDate = typeof rawTask.reminderDate === "string" ? rawTask.reminderDate : "";
+            const reminderTime = typeof rawTask.reminderTime === "string" ? rawTask.reminderTime : "";
+            const hasSchedule = Boolean(reminderDate || reminderTime || repeatDays.length);
+            const normalized = {
+                ...rawTask,
+                reminderDate,
+                reminderTime,
+                repeatDays,
+                reminderEnabled: typeof rawTask.reminderEnabled === "boolean"
+                    ? rawTask.reminderEnabled
+                    : Boolean(reminderTime),
+                lastNotifiedKey: typeof rawTask.lastNotifiedKey === "string" ? rawTask.lastNotifiedKey : "",
+                lastCompletedDate: typeof rawTask.lastCompletedDate === "string" ? rawTask.lastCompletedDate : "",
+                due: rawTask.due || "Sem horário"
+            };
+            if (hasSchedule) {
+                normalized.due = formatTaskDue(normalized);
+            }
+            normalized.period = computeTaskPeriod(normalized);
+            return normalized;
+        }
 
         createApp({
             setup() {
@@ -346,7 +592,7 @@
                     { name: "Trabalho", color: "bg-violet-400", description: "" },
                     { name: "Pessoal", color: "bg-amber-400", description: "" }
                 ];
-                const tasks = ref(defaultTasks.map((task) => ({ ...task })));
+                const tasks = ref(defaultTasks.map((task) => normalizeTask(task)));
                 const categories = ref(defaultCategories.map((category) => ({ ...category })));
                 const isLoading = ref(true);
                 const storageMessage = ref("Carregando seus dados...");
@@ -358,6 +604,7 @@
                 const categoryDescriptionDraft = ref("");
                 const pendingDeletion = ref(null);
                 let saveQueue = Promise.resolve();
+                let reminderIntervalId = null;
                 const navigation = [
                     { id: "today", label: "Hoje", icon: "☷" },
                     { id: "upcoming", label: "Próximas", icon: "▦" },
@@ -367,15 +614,56 @@
                 const activeView = ref("today");
                 const activeCategory = ref("Todas");
                 const newTaskTitle = ref("");
+                const newTaskDate = ref("");
+                const newTaskTime = ref("");
+                const newTaskRepeatDays = ref([]);
+                const newTaskReminderEnabled = ref(false);
+                const userToggledReminder = ref(false);
                 const editingTaskId = ref(null);
                 const sortByPriority = ref(false);
                 const taskInput = ref(null);
+                const weekdays = WEEKDAYS;
 
-                const todayTasks = computed(() => tasks.value.filter((task) => task.period === "today"));
+                const isNotificationSupported = typeof window !== "undefined" && "Notification" in window;
+                const notificationPermission = ref(isNotificationSupported ? Notification.permission : "unsupported");
+                const notificationsEnabled = ref(localStorage.getItem(NOTIFICATIONS_STORAGE_KEY) !== "false");
+                const notificationFeedback = ref("");
+                const notificationFeedbackError = ref(false);
+                const activeAlerts = ref([]);
+
+                const hasFormReminderConfig = computed(() =>
+                    Boolean(newTaskDate.value || newTaskTime.value || newTaskRepeatDays.value.length || newTaskReminderEnabled.value)
+                );
+
+                const reminderFormHint = computed(() => {
+                    if (newTaskReminderEnabled.value && !newTaskTime.value) {
+                        return "Defina um horário para disparar a notificação web no momento exato.";
+                    }
+                    if (newTaskRepeatDays.value.length && !newTaskTime.value) {
+                        return "Dica: informe um horário para receber notificação nos dias selecionados.";
+                    }
+                    if (newTaskReminderEnabled.value && isNotificationSupported && notificationPermission.value === "denied") {
+                        return "As notificações estão bloqueadas no navegador. O alerta ainda aparecerá aqui na página quando estiver aberta.";
+                    }
+                    return "";
+                });
+
+                watch([newTaskDate, newTaskTime, newTaskRepeatDays], ([dateVal, timeVal, repeatVal]) => {
+                    if (!dateVal && !timeVal && (!repeatVal || !repeatVal.length)) {
+                        newTaskReminderEnabled.value = false;
+                        userToggledReminder.value = false;
+                        return;
+                    }
+                    if (timeVal && !userToggledReminder.value) {
+                        newTaskReminderEnabled.value = true;
+                    }
+                }, { deep: true });
+
+                const todayTasks = computed(() => tasks.value.filter((task) => computeTaskPeriod(task) === "today"));
                 const todayTotal = computed(() => todayTasks.value.length);
                 const todayCount = computed(() => todayTasks.value.filter((task) => !task.done).length);
                 const completedToday = computed(() => todayTasks.value.filter((task) => task.done).length);
-                const upcomingCount = computed(() => tasks.value.filter((task) => task.period === "upcoming" && !task.done).length);
+                const upcomingCount = computed(() => tasks.value.filter((task) => computeTaskPeriod(task) === "upcoming" && !task.done).length);
                 const progress = computed(() => todayTotal.value ? Math.round((completedToday.value / todayTotal.value) * 100) : 0);
                 const formattedDate = dateFormatter.format(today).replace(/^./, (letter) => letter.toUpperCase());
                 const pageTitle = computed(() => ({
@@ -398,8 +686,9 @@
                 });
                 const filteredTasks = computed(() => {
                     let result = tasks.value.filter((task) => {
+                        const taskPeriod = computeTaskPeriod(task);
                         const viewMatches = activeView.value === "all"
-                            || (activeView.value === "completed" ? task.done : task.period === activeView.value);
+                            || (activeView.value === "completed" ? task.done : taskPeriod === activeView.value);
                         const categoryMatches = activeCategory.value === "Todas" || task.category === activeCategory.value;
                         return viewMatches && categoryMatches;
                     });
@@ -416,7 +705,7 @@
                 }
 
                 function resetDefaultData() {
-                    tasks.value = defaultTasks.map((task) => ({ ...task }));
+                    tasks.value = defaultTasks.map((task) => normalizeTask(task));
                     categories.value = defaultCategories.map((category) => ({ ...category }));
                 }
 
@@ -454,7 +743,7 @@
                         if (!savedData || typeof savedData !== "object" || Array.isArray(savedData)) {
                             throw new Error("Os dados salvos para este usuário estão em um formato inválido.");
                         }
-                        tasks.value = Array.isArray(savedData.tasks) ? savedData.tasks : [];
+                        tasks.value = Array.isArray(savedData.tasks) ? savedData.tasks.map((task) => normalizeTask(task)) : [];
                         categories.value = Array.isArray(savedData.categories) && savedData.categories.length
                             ? savedData.categories.map((category) => ({
                                 ...category,
@@ -470,6 +759,7 @@
                         storageMessage.value = `${error.message || "Não foi possível conectar à API."} Suas alterações não serão salvas.`;
                     } finally {
                         isLoading.value = false;
+                        checkDueReminders();
                     }
                 }
 
@@ -577,6 +867,205 @@
                     }
                 }
 
+                function hasActiveReminder(task) {
+                    return Boolean(task.reminderEnabled && task.reminderTime);
+                }
+
+                function toggleRepeatDay(dayValue) {
+                    const exists = newTaskRepeatDays.value.includes(dayValue);
+                    if (exists) {
+                        newTaskRepeatDays.value = newTaskRepeatDays.value.filter((day) => day !== dayValue);
+                    } else {
+                        newTaskRepeatDays.value = normalizeRepeatDays([...newTaskRepeatDays.value, dayValue]);
+                    }
+                }
+
+                function clearTaskReminderForm() {
+                    newTaskDate.value = "";
+                    newTaskTime.value = "";
+                    newTaskRepeatDays.value = [];
+                    newTaskReminderEnabled.value = false;
+                    userToggledReminder.value = false;
+                }
+
+                async function requestNotificationPermission() {
+                    if (!isNotificationSupported) {
+                        notificationFeedbackError.value = true;
+                        notificationFeedback.value = "Este navegador não suporta notificações web.";
+                        return "unsupported";
+                    }
+                    if (Notification.permission === "denied") {
+                        notificationPermission.value = "denied";
+                        notificationFeedbackError.value = true;
+                        notificationFeedback.value = "As notificações estão bloqueadas nas configurações do navegador. Libere a permissão para este site para receber alertas do sistema.";
+                        return "denied";
+                    }
+                    try {
+                        const permission = await Notification.requestPermission();
+                        notificationPermission.value = permission;
+                        if (permission === "granted") {
+                            notificationsEnabled.value = true;
+                            localStorage.setItem(NOTIFICATIONS_STORAGE_KEY, "true");
+                            notificationFeedbackError.value = false;
+                            notificationFeedback.value = "Notificações web ativadas com sucesso!";
+                            new Notification("Meta do Dia", {
+                                body: "Você receberá notificações dos seus lembretes agendados.",
+                                tag: "metadodia-permission-granted"
+                            });
+                            checkDueReminders();
+                        } else if (permission === "denied") {
+                            notificationFeedbackError.value = true;
+                            notificationFeedback.value = "Permissão de notificações negada. Os lembretes ainda serão exibidos dentro da página.";
+                        } else {
+                            notificationFeedbackError.value = false;
+                            notificationFeedback.value = "Você pode ativar as notificações web quando quiser pelo botão no topo.";
+                        }
+                        return permission;
+                    } catch {
+                        notificationFeedbackError.value = true;
+                        notificationFeedback.value = "Não foi possível solicitar permissão para notificações web.";
+                        return notificationPermission.value;
+                    }
+                }
+
+                function toggleGlobalNotifications() {
+                    notificationsEnabled.value = !notificationsEnabled.value;
+                    localStorage.setItem(NOTIFICATIONS_STORAGE_KEY, String(notificationsEnabled.value));
+                    notificationFeedbackError.value = false;
+                    notificationFeedback.value = notificationsEnabled.value
+                        ? "Notificações web retomadas."
+                        : "Notificações web pausadas.";
+                    if (notificationsEnabled.value) {
+                        checkDueReminders();
+                    }
+                }
+
+                function sendTestNotification() {
+                    if (!isNotificationSupported || notificationPermission.value !== "granted") {
+                        requestNotificationPermission();
+                        return;
+                    }
+                    const notification = new Notification("Meta do Dia — Teste de lembrete", {
+                        body: "Tudo certo! Seus lembretes aparecerão assim.",
+                        tag: `metadodia-test-${Date.now()}`
+                    });
+                    notification.onclick = () => {
+                        window.focus();
+                        notification.close();
+                    };
+                    notificationFeedbackError.value = false;
+                    notificationFeedback.value = "Notificação de teste enviada!";
+                }
+
+                function toggleTaskReminderForm() {
+                    userToggledReminder.value = true;
+                    newTaskReminderEnabled.value = !newTaskReminderEnabled.value;
+                    if (newTaskReminderEnabled.value && isNotificationSupported && notificationPermission.value === "default") {
+                        requestNotificationPermission();
+                    }
+                }
+
+                function dismissAlert(alertId) {
+                    activeAlerts.value = activeAlerts.value.filter((alert) => alert.alertId !== alertId);
+                }
+
+                function completeTaskFromAlert(alert) {
+                    const task = tasks.value.find((item) => item.id === alert.taskId);
+                    if (task && !task.done) {
+                        toggleTask(task);
+                    }
+                    dismissAlert(alert.alertId);
+                }
+
+                function syncRecurringTasksForToday(now = new Date()) {
+                    const todayStr = formatLocalDate(now);
+                    const todayWeekday = now.getDay();
+                    let changed = false;
+
+                    tasks.value.forEach((task) => {
+                        const repeatDays = normalizeRepeatDays(task.repeatDays);
+                        if (!repeatDays.length) return;
+                        const nextPeriod = computeTaskPeriod(task, now);
+                        if (task.period !== nextPeriod) {
+                            task.period = nextPeriod;
+                            changed = true;
+                        }
+                        const startsOnOrBeforeToday = !task.reminderDate || task.reminderDate <= todayStr;
+                        if (task.done && startsOnOrBeforeToday && repeatDays.includes(todayWeekday) && task.lastCompletedDate && task.lastCompletedDate !== todayStr) {
+                            task.done = false;
+                            task.lastCompletedDate = "";
+                            changed = true;
+                        }
+                    });
+                    return changed;
+                }
+
+                function triggerWebNotification(task, occurrenceKey) {
+                    const alertId = `${task.id}-${occurrenceKey}`;
+                    const subtitle = `${task.category} · ${formatTaskDue(task)}`;
+
+                    if (!activeAlerts.value.some((alert) => alert.alertId === alertId)) {
+                        activeAlerts.value.unshift({
+                            alertId,
+                            taskId: task.id,
+                            title: task.title,
+                            subtitle
+                        });
+                    }
+
+                    if (notificationsEnabled.value && isNotificationSupported && notificationPermission.value === "granted") {
+                        const notification = new Notification(`Lembrete: ${task.title}`, {
+                            body: subtitle,
+                            tag: `metadodia-${alertId}`
+                        });
+                        notification.onclick = () => {
+                            window.focus();
+                            notification.close();
+                        };
+                    }
+                }
+
+                function checkDueReminders() {
+                    if (isLoading.value) return;
+                    if (isNotificationSupported) {
+                        notificationPermission.value = Notification.permission;
+                    }
+                    const now = new Date();
+                    const todayStr = formatLocalDate(now);
+                    const currentWeekday = now.getDay();
+                    const nowTime = formatTimeHHMM(now);
+                    let needsSave = syncRecurringTasksForToday(now);
+
+                    tasks.value.forEach((task) => {
+                        if (task.done || !task.reminderEnabled || !task.reminderTime) return;
+
+                        const repeatDays = normalizeRepeatDays(task.repeatDays);
+                        let isScheduledToday = false;
+                        if (repeatDays.length) {
+                            const startsOnOrBeforeToday = !task.reminderDate || task.reminderDate <= todayStr;
+                            isScheduledToday = startsOnOrBeforeToday && repeatDays.includes(currentWeekday);
+                        } else if (task.reminderDate) {
+                            isScheduledToday = task.reminderDate === todayStr;
+                        } else {
+                            isScheduledToday = true;
+                        }
+
+                        if (!isScheduledToday) return;
+                        if (nowTime < task.reminderTime) return;
+
+                        const occurrenceKey = `${todayStr}T${task.reminderTime}`;
+                        if (task.lastNotifiedKey === occurrenceKey) return;
+
+                        task.lastNotifiedKey = occurrenceKey;
+                        needsSave = true;
+                        triggerWebNotification(task, occurrenceKey);
+                    });
+
+                    if (needsSave) {
+                        saveUserData();
+                    }
+                }
+
                 function addTask() {
                     if (isLoading.value) return;
                     const title = newTaskTitle.value.trim();
@@ -584,15 +1073,42 @@
                         taskInput.value?.focus();
                         return;
                     }
+
+                    const reminderDate = newTaskDate.value.trim();
+                    const reminderTime = newTaskTime.value.trim();
+                    const repeatDays = normalizeRepeatDays(newTaskRepeatDays.value);
+                    const reminderEnabled = Boolean(newTaskReminderEnabled.value);
+
+                    if (reminderEnabled && reminderTime && isNotificationSupported && notificationPermission.value === "default") {
+                        requestNotificationPermission();
+                    }
+
                     if (editingTaskId.value !== null) {
                         const task = tasks.value.find((item) => item.id === editingTaskId.value);
-                        if (task) task.title = title;
+                        if (task) {
+                            const scheduleChanged = task.reminderDate !== reminderDate
+                                || task.reminderTime !== reminderTime
+                                || normalizeRepeatDays(task.repeatDays).join(",") !== repeatDays.join(",");
+                            task.title = title;
+                            task.reminderDate = reminderDate;
+                            task.reminderTime = reminderTime;
+                            task.repeatDays = repeatDays;
+                            task.reminderEnabled = reminderEnabled;
+                            if (scheduleChanged) {
+                                task.lastNotifiedKey = "";
+                            }
+                            task.due = formatTaskDue(task);
+                            task.period = computeTaskPeriod(task);
+                        }
                         editingTaskId.value = null;
                         newTaskTitle.value = "";
+                        clearTaskReminderForm();
                         saveUserData();
+                        checkDueReminders();
                         return;
                     }
-                    tasks.value.unshift({
+
+                    const createdTask = normalizeTask({
                         id: Date.now(),
                         title,
                         due: "Sem horário",
@@ -601,16 +1117,31 @@
                             : categories.value.find((category) => category.name !== "Todas")?.name || "Pessoal",
                         priority: "Normal",
                         period: "today",
-                        done: false
+                        done: false,
+                        reminderDate,
+                        reminderTime,
+                        repeatDays,
+                        reminderEnabled,
+                        lastNotifiedKey: "",
+                        lastCompletedDate: ""
                     });
-                    activeView.value = "today";
+                    tasks.value.unshift(createdTask);
+                    if (activeView.value !== "all") {
+                        activeView.value = createdTask.period;
+                    }
                     newTaskTitle.value = "";
+                    clearTaskReminderForm();
                     saveUserData();
+                    checkDueReminders();
                 }
 
                 function toggleTask(task) {
                     if (isLoading.value) return;
                     task.done = !task.done;
+                    task.lastCompletedDate = task.done ? formatLocalDate(new Date()) : "";
+                    if (task.done) {
+                        activeAlerts.value = activeAlerts.value.filter((alert) => alert.taskId !== task.id);
+                    }
                     saveUserData();
                 }
 
@@ -618,17 +1149,24 @@
                     if (isLoading.value) return;
                     editingTaskId.value = task.id;
                     newTaskTitle.value = task.title;
+                    newTaskDate.value = task.reminderDate || "";
+                    newTaskTime.value = task.reminderTime || "";
+                    newTaskRepeatDays.value = normalizeRepeatDays(task.repeatDays);
+                    newTaskReminderEnabled.value = Boolean(task.reminderEnabled);
+                    userToggledReminder.value = true;
                     focusInput();
                 }
 
                 function cancelEdit() {
                     editingTaskId.value = null;
                     newTaskTitle.value = "";
+                    clearTaskReminderForm();
                 }
 
                 function deleteTask(id) {
                     if (isLoading.value) return;
                     tasks.value = tasks.value.filter((task) => task.id !== id);
+                    activeAlerts.value = activeAlerts.value.filter((alert) => alert.taskId !== id);
                     if (editingTaskId.value === id) cancelEdit();
                     saveUserData();
                 }
@@ -658,9 +1196,29 @@
                     }[priority];
                 }
 
-                loadUserData();
+                function handleVisibilityOrFocus() {
+                    if (document.visibilityState === "visible") {
+                        checkDueReminders();
+                    }
+                }
+
+                onMounted(() => {
+                    loadUserData();
+                    reminderIntervalId = window.setInterval(checkDueReminders, 10000);
+                    document.addEventListener("visibilitychange", handleVisibilityOrFocus);
+                    window.addEventListener("focus", checkDueReminders);
+                });
+
+                onUnmounted(() => {
+                    if (reminderIntervalId !== null) {
+                        window.clearInterval(reminderIntervalId);
+                    }
+                    document.removeEventListener("visibilitychange", handleVisibilityOrFocus);
+                    window.removeEventListener("focus", checkDueReminders);
+                });
 
                 return {
+                    activeAlerts,
                     activeCategory,
                     activeView,
                     addTask,
@@ -670,6 +1228,8 @@
                     categoryTabs,
                     categoryColor,
                     categoryDescriptionDraft,
+                    clearTaskReminderForm,
+                    completeTaskFromAlert,
                     completedToday,
                     categoryMessage,
                     currentListLabel,
@@ -677,36 +1237,57 @@
                     confirmDeletion,
                     deleteTask,
                     deleteCategory,
+                    dismissAlert,
                     editTask,
                     editingTaskId,
                     filteredTasks,
                     focusInput,
+                    formatRepeatDays,
+                    formatTaskDue,
                     formattedDate,
                     greeting,
+                    hasActiveReminder,
+                    hasFormReminderConfig,
                     isLoading,
+                    isNotificationSupported,
                     isAddingCategory,
                     navigation,
                     newCategoryName,
                     newCategoryDescription,
+                    newTaskDate,
+                    newTaskReminderEnabled,
+                    newTaskRepeatDays,
+                    newTaskTime,
                     newTaskTitle,
+                    notificationFeedback,
+                    notificationFeedbackError,
+                    notificationPermission,
+                    notificationsEnabled,
                     logoutUser,
                     pendingDeletion,
                     pageTitle,
                     priorityClass,
                     progress,
+                    reminderFormHint,
                     requestCategoryDeletion,
+                    requestNotificationPermission,
                     requestTaskDeletion,
                     saveCategoryDescription,
                     selectedCategory,
                     selectCategory,
+                    sendTestNotification,
                     sortByPriority,
                     storageError,
                     storageMessage,
                     taskInput,
                     todayCount,
                     todayTotal,
+                    toggleGlobalNotifications,
+                    toggleRepeatDay,
                     toggleTask,
-                    upcomingCount
+                    toggleTaskReminderForm,
+                    upcomingCount,
+                    weekdays
                 };
             }
         }).mount("#app");
