@@ -167,6 +167,14 @@ export async function showServiceWorkerNotification(title, options = {}) {
 }
 
 export async function registerPushSubscription({ userEmail = "", userName = "", vapidKey = "" } = {}) {
+    if (typeof window !== "undefined" && window.location.protocol === "file:") {
+        return {
+            ok: false,
+            reason: "unsupported",
+            message: "Push e Service Worker não funcionam via file://. Abra o projeto em http://localhost ou https://."
+        };
+    }
+
     const supported = await isPushSupported();
     if (!supported) {
         return {
@@ -204,6 +212,19 @@ export async function registerPushSubscription({ userEmail = "", userName = "", 
         };
     }
 
+    let serviceWorkerRegistration;
+    try {
+        serviceWorkerRegistration = await ensureServiceWorker();
+    } catch (swError) {
+        console.error("[FCM] Falha ao registrar Service Worker:", swError);
+        return {
+            ok: false,
+            reason: "sw-error",
+            code: swError?.name || "",
+            message: `Falha ao registrar firebase-messaging-sw.js: ${swError?.message || "verifique se o arquivo está na raiz do site."}`
+        };
+    }
+
     try {
         const messaging = await getMessagingInstance();
         if (!messaging) {
@@ -214,7 +235,6 @@ export async function registerPushSubscription({ userEmail = "", userName = "", 
             };
         }
 
-        const serviceWorkerRegistration = await ensureServiceWorker();
         const token = await getToken(messaging, {
             vapidKey: resolvedVapidKey,
             serviceWorkerRegistration
