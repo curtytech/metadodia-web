@@ -6,6 +6,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="theme-color" content="#f6f7fb">
     <title>Meta do Dia</title>
+    <link rel="manifest" href="./manifest.webmanifest">
     <script src="https://unpkg.com/vue@3/dist/vue.global.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>
 
@@ -13,6 +14,7 @@
         crossorigin="anonymous"></script>
     <meta name="google-adsense-account" content="ca-pub-4329166318141941"></meta>
 
+    <script type="module" src="./firestore.js"></script>
     
     <script>
         const rememberedUser = localStorage.getItem("metadodia-authenticated-user");
@@ -115,11 +117,16 @@
                                 <span aria-hidden="true">{{ notificationsEnabled ? '🔔' : '🔕' }}</span>
                                 <span class="hidden sm:inline">{{ notificationsEnabled ? 'Notificações ativas' : 'Notificações pausadas' }}</span>
                             </button>
-                            <button v-if="notificationsEnabled" @click="sendTestNotification" type="button"
+                            <button v-if="fcmToken" @click="copyFcmToken" type="button"
                                 class="rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs font-semibold text-slate-600 transition hover:border-indigo-200 hover:text-indigo-600"
-                                title="Enviar uma notificação web de teste">
-                                Testar
+                                title="Copiar token FCM para testar envio no Firebase Console">
+                                Copiar token
                             </button>
+                            <span v-if="fcmToken"
+                                class="hidden rounded-lg bg-indigo-50 px-2.5 py-2 text-[11px] font-semibold text-indigo-700 md:inline-flex"
+                                title="Token FCM registrado no Firestore para notificações push">
+                                Push FCM ativo
+                            </span>
                         </div>
                         <span v-else
                             class="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-medium text-slate-500">
@@ -183,6 +190,31 @@
                             class="shrink-0 rounded-md px-2 py-0.5 text-xs font-semibold opacity-75 hover:opacity-100"
                             aria-label="Fechar aviso">×</button>
                     </div>
+
+                    <form v-if="needsVapidKeyConfig" @submit.prevent="saveVapidKeyAndActivate"
+                        class="mb-5 rounded-xl border border-indigo-200 bg-indigo-50/70 p-4">
+                        <div class="flex items-start justify-between gap-3">
+                            <div>
+                                <p class="text-xs font-bold text-indigo-900 sm:text-sm">Configurar chave VAPID do Firebase Cloud Messaging</p>
+                                <p class="mt-1 text-xs text-indigo-700">
+                                    Para gerar o token Push (FCM) e receber notificações em segundo plano, cole a chave pública de <strong>Certificados Push da Web</strong> do Firebase Console (ou defina <code>FCM_VAPID_KEY</code> em <code>firestore.js</code>).
+                                </p>
+                            </div>
+                            <button @click="needsVapidKeyConfig = false" type="button"
+                                class="rounded-md px-2 py-0.5 text-xs font-semibold text-indigo-600 hover:bg-indigo-100"
+                                aria-label="Fechar configuração VAPID">×</button>
+                        </div>
+                        <div class="mt-3 flex flex-wrap gap-2">
+                            <input v-model="vapidKeyInput" type="text" required
+                                placeholder="Cole sua chave pública VAPID aqui..."
+                                aria-label="Chave pública VAPID do Firebase"
+                                class="min-w-0 flex-1 rounded-lg border border-indigo-200 bg-white px-3 py-2 text-xs text-slate-800 outline-none focus:border-indigo-500 sm:text-sm">
+                            <button type="submit" :disabled="isRegisteringPush"
+                                class="rounded-lg bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-indigo-700 disabled:opacity-60 sm:text-sm">
+                                {{ isRegisteringPush ? 'Ativando...' : 'Salvar e ativar Push' }}
+                            </button>
+                        </div>
+                    </form>
 
                     <div v-if="activeAlerts.length" class="mb-6 space-y-2" aria-live="assertive" aria-label="Lembretes disparados">
                         <div v-for="alert in activeAlerts" :key="alert.alertId"
@@ -604,7 +636,6 @@
                 const categoryDescriptionDraft = ref("");
                 const pendingDeletion = ref(null);
                 let saveQueue = Promise.resolve();
-                let reminderIntervalId = null;
                 const navigation = [
                     { id: "today", label: "Hoje", icon: "☷" },
                     { id: "upcoming", label: "Próximas", icon: "▦" },
@@ -630,6 +661,11 @@
                 const notificationFeedback = ref("");
                 const notificationFeedbackError = ref(false);
                 const activeAlerts = ref([]);
+                const fcmToken = ref(localStorage.getItem("metadodia-fcm-token") || "");
+                const needsVapidKeyConfig = ref(false);
+                const vapidKeyInput = ref("");
+                const isRegisteringPush = ref(false);
+                let foregroundPushUnsubscribe = null;
 
                 const hasFormReminderConfig = computed(() =>
                     Boolean(newTaskDate.value || newTaskTime.value || newTaskRepeatDays.value.length || newTaskReminderEnabled.value)
@@ -759,7 +795,8 @@
                         storageMessage.value = `${error.message || "Não foi possível conectar à API."} Suas alterações não serão salvas.`;
                     } finally {
                         isLoading.value = false;
-                        checkDueReminders();
+                        refreshRecurringTasks();
+                        syncPushRemindersToCloud();
                     }
                 }
 
@@ -779,6 +816,7 @@
                         });
                         await readResponse(response, "Não foi possível salvar suas tarefas.");
                         storageMessage.value = "Alterações salvas.";
+                        syncPushRemindersToCloud();
                     }).catch((error) => {
                         storageError.value = true;
                         storageMessage.value = error.message || "Não foi possível salvar suas tarefas.";
@@ -888,6 +926,121 @@
                     userToggledReminder.value = false;
                 }
 
+                function getPushBridge() {
+                    return typeof window !== "undefined" ? window.metadodiaPush || null : null;
+                }
+
+                async function syncPushRemindersToCloud() {
+                    const pushBridge = getPushBridge();
+                    if (!pushBridge || !authenticatedUser || isLoading.value) return;
+                    const result = await pushBridge.syncUserRemindersToFirestore({
+                        userEmail: authenticatedUser,
+                        tasks: tasks.value,
+                        fcmToken: fcmToken.value,
+                        notificationsEnabled: notificationsEnabled.value
+                    });
+                    if (!result?.ok && result?.reason === "firestore-error" && notificationsEnabled.value) {
+                        notificationFeedbackError.value = true;
+                        notificationFeedback.value = result.code === "permission-denied"
+                            ? "Firestore bloqueou a gravação (permission-denied). Ajuste as regras de segurança do Firestore para as coleções pushSubscriptions e pushReminders."
+                            : `Falha ao sincronizar lembretes no Firestore: ${result.message || "erro desconhecido"}`;
+                    }
+                }
+
+                async function registerFcmPush({ explicitVapidKey = "", silent = false } = {}) {
+                    const pushBridge = getPushBridge();
+                    if (!pushBridge) return { ok: false, reason: "bridge-unavailable" };
+                    isRegisteringPush.value = true;
+                    try {
+                        const result = await pushBridge.registerPushSubscription({
+                            userEmail: authenticatedUser,
+                            userName: authenticatedUserName || "",
+                            vapidKey: explicitVapidKey
+                        });
+                        if (result.ok) {
+                            fcmToken.value = result.token;
+                            needsVapidKeyConfig.value = false;
+                            await syncPushRemindersToCloud();
+                            if (!silent) {
+                                notificationFeedbackError.value = false;
+                                notificationFeedback.value = "Notificações push via Firebase ativadas e sincronizadas no Firestore!";
+                            }
+                        } else if (result.reason === "missing-vapid-key") {
+                            needsVapidKeyConfig.value = true;
+                            if (!silent) {
+                                notificationFeedbackError.value = false;
+                                notificationFeedback.value = result.message;
+                            }
+                        } else if (!silent && result.message) {
+                            notificationFeedbackError.value = true;
+                            notificationFeedback.value = result.message;
+                        }
+                        return result;
+                    } finally {
+                        isRegisteringPush.value = false;
+                    }
+                }
+
+                async function saveVapidKeyAndActivate() {
+                    const pushBridge = getPushBridge();
+                    const trimmed = vapidKeyInput.value.trim();
+                    if (!pushBridge || !trimmed) return;
+                    pushBridge.saveVapidKey(trimmed);
+                    const result = await registerFcmPush({ explicitVapidKey: trimmed, silent: false });
+                    if (result.ok) {
+                        vapidKeyInput.value = "";
+                    }
+                }
+
+                async function displayNotification(title, options = {}) {
+                    const pushBridge = getPushBridge();
+                    if (pushBridge && typeof pushBridge.showServiceWorkerNotification === "function") {
+                        return pushBridge.showServiceWorkerNotification(title, options);
+                    }
+                    const notification = new Notification(title, options);
+                    notification.onclick = () => {
+                        window.focus();
+                        notification.close();
+                    };
+                    return true;
+                }
+
+                function attachForegroundPushListener() {
+                    const pushBridge = getPushBridge();
+                    if (!pushBridge || foregroundPushUnsubscribe) return;
+                    foregroundPushUnsubscribe = pushBridge.onForegroundMessage((payload) => {
+                        const title = payload?.notification?.title || payload?.data?.title || "Lembrete";
+                        const body = payload?.notification?.body || payload?.data?.body || "Você tem um lembrete agendado.";
+                        const taskId = payload?.data?.taskId ? Number(payload.data.taskId) : null;
+                        const alertId = `fcm-${payload?.messageId || Date.now()}`;
+
+                        if (!activeAlerts.value.some((alert) => alert.alertId === alertId)) {
+                            activeAlerts.value.unshift({
+                                alertId,
+                                taskId,
+                                title,
+                                subtitle: body
+                            });
+                        }
+
+                        if (notificationsEnabled.value && isNotificationSupported && notificationPermission.value === "granted") {
+                            displayNotification(title, {
+                                body,
+                                tag: payload?.data?.tag || alertId
+                            });
+                        }
+                    });
+                }
+
+                async function handlePushBridgeReady() {
+                    attachForegroundPushListener();
+                    if (isNotificationSupported && Notification.permission === "granted" && notificationsEnabled.value) {
+                        await registerFcmPush({ silent: true });
+                    } else {
+                        await syncPushRemindersToCloud();
+                    }
+                }
+
                 async function requestNotificationPermission() {
                     if (!isNotificationSupported) {
                         notificationFeedbackError.value = true;
@@ -907,12 +1060,8 @@
                             notificationsEnabled.value = true;
                             localStorage.setItem(NOTIFICATIONS_STORAGE_KEY, "true");
                             notificationFeedbackError.value = false;
-                            notificationFeedback.value = "Notificações web ativadas com sucesso!";
-                            new Notification("Meta do Dia", {
-                                body: "Você receberá notificações dos seus lembretes agendados.",
-                                tag: "metadodia-permission-granted"
-                            });
-                            checkDueReminders();
+                            notificationFeedback.value = "Permissão concedida! Registrando token Push no Firebase...";
+                            await registerFcmPush({ silent: false });
                         } else if (permission === "denied") {
                             notificationFeedbackError.value = true;
                             notificationFeedback.value = "Permissão de notificações negada. Os lembretes ainda serão exibidos dentro da página.";
@@ -928,33 +1077,35 @@
                     }
                 }
 
-                function toggleGlobalNotifications() {
+                async function toggleGlobalNotifications() {
                     notificationsEnabled.value = !notificationsEnabled.value;
                     localStorage.setItem(NOTIFICATIONS_STORAGE_KEY, String(notificationsEnabled.value));
                     notificationFeedbackError.value = false;
                     notificationFeedback.value = notificationsEnabled.value
-                        ? "Notificações web retomadas."
-                        : "Notificações web pausadas.";
-                    if (notificationsEnabled.value) {
-                        checkDueReminders();
+                        ? "Notificações push retomadas."
+                        : "Notificações push pausadas.";
+                    const pushBridge = getPushBridge();
+                    if (pushBridge && authenticatedUser) {
+                        await pushBridge.setPushEnabledInFirestore({
+                            userEmail: authenticatedUser,
+                            enabled: notificationsEnabled.value
+                        });
+                    }
+                    if (notificationsEnabled.value && !fcmToken.value) {
+                        await registerFcmPush({ silent: true });
                     }
                 }
 
-                function sendTestNotification() {
-                    if (!isNotificationSupported || notificationPermission.value !== "granted") {
-                        requestNotificationPermission();
-                        return;
+                async function copyFcmToken() {
+                    if (!fcmToken.value) return;
+                    try {
+                        await navigator.clipboard.writeText(fcmToken.value);
+                        notificationFeedbackError.value = false;
+                        notificationFeedback.value = "Token FCM copiado! Use-o no Firebase Console (Messaging > Enviar mensagem de teste) para testar o push.";
+                    } catch {
+                        notificationFeedbackError.value = false;
+                        notificationFeedback.value = `Token FCM: ${fcmToken.value}`;
                     }
-                    const notification = new Notification("Meta do Dia — Teste de lembrete", {
-                        body: "Tudo certo! Seus lembretes aparecerão assim.",
-                        tag: `metadodia-test-${Date.now()}`
-                    });
-                    notification.onclick = () => {
-                        window.focus();
-                        notification.close();
-                    };
-                    notificationFeedbackError.value = false;
-                    notificationFeedback.value = "Notificação de teste enviada!";
                 }
 
                 function toggleTaskReminderForm() {
@@ -1000,68 +1151,13 @@
                     return changed;
                 }
 
-                function triggerWebNotification(task, occurrenceKey) {
-                    const alertId = `${task.id}-${occurrenceKey}`;
-                    const subtitle = `${task.category} · ${formatTaskDue(task)}`;
-
-                    if (!activeAlerts.value.some((alert) => alert.alertId === alertId)) {
-                        activeAlerts.value.unshift({
-                            alertId,
-                            taskId: task.id,
-                            title: task.title,
-                            subtitle
-                        });
-                    }
-
-                    if (notificationsEnabled.value && isNotificationSupported && notificationPermission.value === "granted") {
-                        const notification = new Notification(`Lembrete: ${task.title}`, {
-                            body: subtitle,
-                            tag: `metadodia-${alertId}`
-                        });
-                        notification.onclick = () => {
-                            window.focus();
-                            notification.close();
-                        };
-                    }
-                }
-
-                function checkDueReminders() {
+                function refreshRecurringTasks() {
                     if (isLoading.value) return;
                     if (isNotificationSupported) {
                         notificationPermission.value = Notification.permission;
                     }
-                    const now = new Date();
-                    const todayStr = formatLocalDate(now);
-                    const currentWeekday = now.getDay();
-                    const nowTime = formatTimeHHMM(now);
-                    let needsSave = syncRecurringTasksForToday(now);
-
-                    tasks.value.forEach((task) => {
-                        if (task.done || !task.reminderEnabled || !task.reminderTime) return;
-
-                        const repeatDays = normalizeRepeatDays(task.repeatDays);
-                        let isScheduledToday = false;
-                        if (repeatDays.length) {
-                            const startsOnOrBeforeToday = !task.reminderDate || task.reminderDate <= todayStr;
-                            isScheduledToday = startsOnOrBeforeToday && repeatDays.includes(currentWeekday);
-                        } else if (task.reminderDate) {
-                            isScheduledToday = task.reminderDate === todayStr;
-                        } else {
-                            isScheduledToday = true;
-                        }
-
-                        if (!isScheduledToday) return;
-                        if (nowTime < task.reminderTime) return;
-
-                        const occurrenceKey = `${todayStr}T${task.reminderTime}`;
-                        if (task.lastNotifiedKey === occurrenceKey) return;
-
-                        task.lastNotifiedKey = occurrenceKey;
-                        needsSave = true;
-                        triggerWebNotification(task, occurrenceKey);
-                    });
-
-                    if (needsSave) {
+                    const changed = syncRecurringTasksForToday(new Date());
+                    if (changed) {
                         saveUserData();
                     }
                 }
@@ -1104,7 +1200,6 @@
                         newTaskTitle.value = "";
                         clearTaskReminderForm();
                         saveUserData();
-                        checkDueReminders();
                         return;
                     }
 
@@ -1132,7 +1227,6 @@
                     newTaskTitle.value = "";
                     clearTaskReminderForm();
                     saveUserData();
-                    checkDueReminders();
                 }
 
                 function toggleTask(task) {
@@ -1180,8 +1274,15 @@
                     taskInput.value?.scrollIntoView({ behavior: "smooth", block: "center" });
                 }
 
-                function logoutUser() {
-                    ["metadodia-authenticated-user", "metadodia-authenticated-user-name"].forEach((key) => {
+                async function logoutUser() {
+                    const pushBridge = getPushBridge();
+                    if (pushBridge && authenticatedUser) {
+                        await Promise.race([
+                            pushBridge.setPushEnabledInFirestore({ userEmail: authenticatedUser, enabled: false }),
+                            new Promise((resolve) => setTimeout(resolve, 600))
+                        ]).catch(() => {});
+                    }
+                    ["metadodia-authenticated-user", "metadodia-authenticated-user-name", "metadodia-fcm-token"].forEach((key) => {
                         sessionStorage.removeItem(key);
                         localStorage.removeItem(key);
                     });
@@ -1198,23 +1299,28 @@
 
                 function handleVisibilityOrFocus() {
                     if (document.visibilityState === "visible") {
-                        checkDueReminders();
+                        refreshRecurringTasks();
                     }
                 }
 
                 onMounted(() => {
                     loadUserData();
-                    reminderIntervalId = window.setInterval(checkDueReminders, 10000);
+                    if (getPushBridge()) {
+                        handlePushBridgeReady();
+                    }
+                    window.addEventListener("metadodia:push-ready", handlePushBridgeReady);
                     document.addEventListener("visibilitychange", handleVisibilityOrFocus);
-                    window.addEventListener("focus", checkDueReminders);
+                    window.addEventListener("focus", refreshRecurringTasks);
                 });
 
                 onUnmounted(() => {
-                    if (reminderIntervalId !== null) {
-                        window.clearInterval(reminderIntervalId);
+                    if (foregroundPushUnsubscribe) {
+                        foregroundPushUnsubscribe();
+                        foregroundPushUnsubscribe = null;
                     }
+                    window.removeEventListener("metadodia:push-ready", handlePushBridgeReady);
                     document.removeEventListener("visibilitychange", handleVisibilityOrFocus);
-                    window.removeEventListener("focus", checkDueReminders);
+                    window.removeEventListener("focus", refreshRecurringTasks);
                 });
 
                 return {
@@ -1235,11 +1341,13 @@
                     currentListLabel,
                     cancelDeletion,
                     confirmDeletion,
+                    copyFcmToken,
                     deleteTask,
                     deleteCategory,
                     dismissAlert,
                     editTask,
                     editingTaskId,
+                    fcmToken,
                     filteredTasks,
                     focusInput,
                     formatRepeatDays,
@@ -1250,8 +1358,10 @@
                     hasFormReminderConfig,
                     isLoading,
                     isNotificationSupported,
+                    isRegisteringPush,
                     isAddingCategory,
                     navigation,
+                    needsVapidKeyConfig,
                     newCategoryName,
                     newCategoryDescription,
                     newTaskDate,
@@ -1273,9 +1383,9 @@
                     requestNotificationPermission,
                     requestTaskDeletion,
                     saveCategoryDescription,
+                    saveVapidKeyAndActivate,
                     selectedCategory,
                     selectCategory,
-                    sendTestNotification,
                     sortByPriority,
                     storageError,
                     storageMessage,
@@ -1287,6 +1397,7 @@
                     toggleTask,
                     toggleTaskReminderForm,
                     upcomingCount,
+                    vapidKeyInput,
                     weekdays
                 };
             }
